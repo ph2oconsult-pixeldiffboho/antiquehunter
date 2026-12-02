@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { calibrateRange, isThinTextInput, THIN_TEXT_WORD_LIMIT } from "../src/services/thinEvidence";
 import { handleRangeClear, tokenMatches } from "../src/services/rangeAdmin.ts";
 import { redisEnv, upstashClient, resolveSharedRange, RANGE_STORE_TIMEOUT_MS } from "../src/services/rangeStore.ts";
-import { pieceKey, stableRange, RANGE_TTL_MS } from "../src/services/priceCache.ts";
+import { pieceKey, stableRange, RANGE_TTL_MS, PIECE_KEY_VERSION } from "../src/services/priceCache.ts";
+const PIECE_KEY_VERSION_FOR_TEST = () => PIECE_KEY_VERSION;
 import { motivationDecision, overridesNeedEvidence, GAP_PREMIUM_PCT } from "../src/services/motivation.ts";
 import { fitWithin, prepareImagesForUpload, payloadBytes } from "../src/services/imageResize.ts";
 import { handleAppraiseRequest, upstreamStatus, failureFor, RETRY_DELAYS_MS, APPRAISAL_MODEL, FALLBACK_MODELS, configFor, ATTEMPT_DEADLINE_MS, CALL_TIMEOUT_MS, TOTAL_BUDGET_MS, callTimeoutFor } from "../src/services/appraiseHandler.ts";
@@ -14,6 +15,7 @@ import { appraisalErrorCode, mentionsPrice, sanitizeWalkAwayIf } from "../src/se
 import { postProcessAppraisal, stripModelPrices, stripPriceSentences } from "../src/services/gemini.ts";
 import { matchSoldComps, anchorOnSoldComps, pieceFeatures, MIN_ANCHOR_COMPS, dimensionsOf, sizeOf, scoreLot, tightenRange, TIGHTEN_CFG } from "../src/services/soldComps.ts";
 import { textHasStampMark } from "../src/services/makers.ts";
+import { typedEstimateOf, estimateFloorHigh, ESTIMATE_HIGH_MIN_RATIO } from "../src/services/estimateClamp.ts";
 import { handleSoldCompsRequest, soldPool } from "../src/services/soldCompsHandler.ts";
 import { matchDibsComps, dealerWalkAwayFromDibs, dibsCompsProse, DIBS_DISCOUNT, DIBS_DISCOUNT_PCT, DIBS_MIN_COMPS, DIBS_MAX_UPLIFT, DIBS_MIN_RATIO } from "../src/services/dibsComps.ts";
 import { handleDibsCompsRequest, dibsPool } from "../src/services/dibsCompsHandler.ts";
@@ -989,7 +991,8 @@ check("fix 6: confidence inputs on fixed scales, calibrated with the app's own e
 
 check("step 1 split: the original valuation path (fixed reference price ranges, no comparables, no band correction)", () => {
   const gem = readFileSync(new URL("../src/services/gemini.ts", import.meta.url), "utf8");
-  assert.match(gem, /Provincial walnut commode, 18th c\.: €300/);
+  // Fixed reference ranges still in the prompt (the single provincial-commode line became pool-grounded tiers, Dec 2026)
+  assert.match(gem, /Plain provincial, solid wood[^\n]*€250–€800/);
   assert.ok(!/comparablesPrompt|bandFactor/.test(gem));
 });
 
@@ -2511,4 +2514,61 @@ check("1stDibs dealer walk-away: discounted median ceiling in shop mode only; au
   const en = JSON.parse(readFileSync("src/i18n/en.json", "utf8")), fr = JSON.parse(readFileSync("src/i18n/fr.json", "utf8"));
   assert.ok(/asking prices, not sales/i.test(en.analysis.replacement_value));
   assert.ok(/prix demandés, pas des ventes/i.test(fr.analysis.replacement_value));
+});
+
+check("commode price tiers in the prompt, and the house-estimate floor on commode highs (code-computed, never lowers)", () => {
+  // Typed estimates: needs the word estimate/estimation; bare prices, dimensions and "est" (French verb) are not estimates
+  assert.deepEqual(typedEstimateOf("Commode en noyer. Estimation : 800 - 1 200 €"), { low: 800, high: 1200, currency: "EUR" });
+  assert.deepEqual(typedEstimateOf("Est. €800–1,200"), { low: 800, high: 1200, currency: "EUR" });
+  assert.deepEqual(typedEstimateOf("estimate 800/1200 EUR"), { low: 800, high: 1200, currency: "EUR" });
+  assert.deepEqual(typedEstimateOf("Estimations : 1 000 € - 1 500 €"), { low: 1000, high: 1500, currency: "EUR" });
+  assert.deepEqual(typedEstimateOf("Estimate £400-600"), { low: 400, high: 600, currency: "GBP" });
+  assert.deepEqual(typedEstimateOf("Estimation : 300 €"), { low: 300, high: 300, currency: "EUR" });
+  for (const t of ["Commode 1 200 €", "Elle est 80 x 104 cm", "Commode Louis XV en noyer", "Estimation : 800 1200 €", "", undefined])
+    assert.equal(typedEstimateOf(t as any), null, String(t));
+  // The floor: only commodes, only with an estimate, only raises the high, the low stays (unless above the new high)
+  assert.equal(ESTIMATE_HIGH_MIN_RATIO, 0.7);
+  assert.deepEqual(estimateFloorHigh({ low: 300, high: 900, estimateLow: 1500, isCommode: true }), { low: 300, high: 1050, from: 900 });
+  assert.equal(estimateFloorHigh({ low: 300, high: 1200, estimateLow: 1500, isCommode: true }), null, "already >= 0.7x");
+  assert.equal(estimateFloorHigh({ low: 300, high: 900, estimateLow: 1500, isCommode: false }), null, "non-commode untouched");
+  assert.equal(estimateFloorHigh({ low: 300, high: 900, estimateLow: 0, isCommode: true }), null, "no estimate untouched");
+  assert.deepEqual(estimateFloorHigh({ low: 2000, high: 2000, estimateLow: 4000, isCommode: true }), { low: 2000, high: 2800, from: 2000 });
+  // Wired into post-processing
+  const raw = (lo = 300, hi = 900) => ({ items: [{ item_summary: { title: "Louis XV walnut commode", likely_period: "Louis XV period", likely_style: "Louis XV", value_tier: "B", snap_judgement: "", confidence: "medium",
+    confidence_breakdown: { evidence_quality: 25, identification_certainty: 20, risk_factors: 20 }, confidence_reason: "", period_certainty: "probable_period", reproduction_risk: false, construction_evidence: "dovetails" },
+    buy_decision: { decision_summary: [] }, price_guidance: { estimated_market_range_low: lo, estimated_market_range_high: hi, fair_price_low: lo * 1.3, fair_price_high: hi * 1.6, pricing_reasoning: "Provincial work, sold around €900 at most." },
+    negotiation_strategy: {}, scoring_inputs: { risk_penalty: 0 }, dealer_take: {} }] });
+  const q = "Commode galbée en noyer mouluré et sculpté, époque Louis XV\nEstimation : 1 500 - 2 000 €";
+  const ctx: any = { query: q, hasPhotos: false, askingPrice: 0, isAuction: true, premiumPct: 27, targetCurrency: "EUR", currencySymbol: "€", language: "en", sellerType: "Auction", fetchedEstimate: false, eurTo: (e: number) => e, category: "furniture" };
+  const r: any = postProcessAppraisal(raw(), ctx)[0];
+  assert.equal(r.price_guidance.estimated_market_range_high, 1050, "high raised to 0.7x the estimate low");
+  assert.ok(r.price_guidance.estimated_market_range_low <= 300, "the floor is not raised");
+  assert.equal(r.walk_away_threshold.hammer, 1050, "auction walk-away follows the raised high");
+  assert.deepEqual(r.price_guidance.estimate_floor, { estimate_low: 1500, model_high: 900, high: 1050, source: "typed" });
+  assert.ok(!/€\s?900/.test(r.price_guidance.pricing_reasoning), "model prose quoting the old figure is dropped");
+  assert.ok(/low estimate/.test(r.price_guidance.pricing_reasoning), r.price_guidance.pricing_reasoning);
+  // Not a commode / no estimate / already high enough: byte-for-byte the same range as before
+  const noEst: any = postProcessAppraisal(raw(), { ...ctx, query: "Commode galbée en noyer mouluré et sculpté, époque Louis XV" })[0];
+  assert.equal(noEst.price_guidance.estimated_market_range_high, 900); assert.equal(noEst.price_guidance.estimate_floor, undefined);
+  const armoire = () => { const x: any = raw(); x.items[0].item_summary.title = "Louis XV walnut armoire"; return x; };
+  const arm: any = postProcessAppraisal(armoire(), { ...ctx, query: "Armoire en noyer, époque Louis XV\nEstimation : 1 500 - 2 000 €" })[0];
+  assert.equal(arm.price_guidance.estimated_market_range_high, 900, "non-commodes are not loosened");
+  const hiOk: any = postProcessAppraisal(raw(400, 1600), ctx)[0];
+  assert.equal(hiOk.price_guidance.estimated_market_range_high, 1600, "never lowers a high");
+  // Lot-page estimate (read from the page) counts too; in the house's currency
+  const lot: any = postProcessAppraisal(raw(), { ...ctx, query: "Commode galbée en noyer", lotUrl: "https://www.drouot.com/l/1", fetchedEstimate: true,
+    lotFacts: { ok: true, url: "https://www.drouot.com/l/1", site: "drouot", title: "Commode Louis XV", estimateLow: 2000, estimateHigh: 3000, currency: "EUR", imageUrls: [] } })[0];
+  assert.equal(lot.price_guidance.estimated_market_range_high, 1400); assert.equal(lot.price_guidance.estimate_floor.source, "lot_page");
+  // Dealer venue: the auction-level range is floored the same way and the dealer figures sit above it
+  const shop: any = postProcessAppraisal(raw(), { ...ctx, isAuction: false, sellerType: "Antique Shop", askingPrice: 2500, premiumPct: 0 })[0];
+  assert.equal(shop.price_guidance.estimated_market_range_high, 1050);
+  assert.ok(shop.price_guidance.fair_price_high >= 1050, "dealer high never below the auction high");
+  // Prompt: tiered commode guidance (pool n behind each tier), pick the tier from cues, no bottom-tier default
+  const gem = readFileSync("src/services/gemini.ts", "utf8");
+  assert.ok(!gem.includes("Provincial walnut commode, 18th c.: €300–€1,200"), "the single provincial anchor is gone");
+  assert.match(gem, /Plain provincial[^\n]*\(n=2, thin\)/);
+  assert.match(gem, /Better provincial \/ regional or shaped[^\n]*\(n=19;/);
+  assert.match(gem, /pool n=5/);
+  assert.match(gem, /Do NOT default to the plain tier/);
+  assert.equal(PIECE_KEY_VERSION_FOR_TEST(), "v3", "new prompt -> ranges stored under the old prompt are not served");
 });
