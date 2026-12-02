@@ -14,7 +14,8 @@ import { convertApprox } from "./budget";
 import { combineMakerStatus, countPieces, detectMaker, materialOf, pieceOf, textHasStampMark, type MakerMatch } from "./makers";
 import { anchorOnComparables, type CompsResponse } from "./compsMath";
 import { calibrateRange, isThinTextInput } from "./thinEvidence";
-import { anchorOnSoldComps, soldCompsProse, tightenRange, type SoldCompsResponse } from "./soldComps";
+import { anchorOnSoldComps, pieceFeatures, soldCompsProse, tightenRange, type SoldCompsResponse } from "./soldComps";
+import { estimateFloorHigh, typedEstimateOf, ESTIMATE_HIGH_MIN_RATIO } from "./estimateClamp";
 import { dealerWalkAwayFromDibs, dibsCompsProse, type DibsCompsResponse } from "./dibsComps";
 import { buildNegotiationPlan } from "./negotiation";
 import { buildChecklist, checksEffect, checksPrompt, type CheckAnswers } from "./checklist";
@@ -247,7 +248,11 @@ You must speak with the authority of an expert who has seen thousands of pieces.
 ### VALUATION RULES & PRICING CALIBRATION (CRITICAL)
 - Value items at what they realistically sell for at regional European auction (hammer price), not at retail dealer prices. Retail is typically 2–4x auction hammer; show retail separately and label it clearly in fair_price.
 - Typical European/French auction hammer ranges for reference (period, decent condition):
-  * Provincial walnut commode, 18th c.: €300–€1,200 (or equivalent in ${targetCurrency})
+  * Period French commodes, by quality tier (auction hammer before fees, from the app's sold-results pool, Drouot Sep–Nov 2026; n = lots behind each tier). Pick the tier from the VISIBLE quality cues in the photos and description: shape of the front (straight vs arbalète / galbée / tombeau / serpentine), carving and mouldings, a named regional school (Provençal, Bordelais, Lyonnais, Toulousain, Nantais, port work), veneer or marquetry, bronzes, a stamp or JME. Do NOT default to the plain tier: use it only when the piece really is plain. Ordinary wear and old restorations are already inside these figures; reduce within a tier for serious damage, do not drop a tier for it.
+    - Plain provincial, solid wood (walnut, oak, fruitwood, mahogany), straight front, little carving: €250–€800 (n=2, thin)
+    - Better provincial / regional or shaped: carved solid wood with an arbalète, galbée, tombeau or serpentine front, named regional work, or unsigned veneer / marquetry: typically €500–€1,100, the best around €1,500 (n=19; middle half €500–€1,070, 90th percentile ~€1,500)
+    - Paris veneered, stamped (estampillé / JME / named ébéniste): see the stamped lines below (pool n=5: middle half ~€1,900–€5,800, median ~€2,400)
+    (all in ${targetCurrency} equivalent)
   * Paris veneered commode, Louis XV/XVI, stamped by a minor maître with JME: €700–€2,500 (or equivalent in ${targetCurrency})
   * Important stamped Paris pieces with original marble and bronzes in good condition: €3,000+ (or equivalent in ${targetCurrency})
   * Transition chiffonnier: €800–€2,000 (or equivalent in ${targetCurrency})
@@ -805,6 +810,31 @@ export const postProcessAppraisal = (result: any, ctx: PostProcessContext) => {
           shownConfScore = Math.max(shownConfScore, sold.tightenVals.length >= 10 || hasPhotos ? 55 : 40);
           shownConfLabel = confidenceLabel(shownConfScore);
         }
+      }
+    }
+    // House-estimate floor (estimateClamp.ts): for a commode with a known house estimate (typed, or read from the lot
+    // page), the computed high is at least 0.7x the estimate low. Only raises the high; the floor stays; other piece
+    // types and pieces without an estimate are untouched. The figure is code-computed; model prose quoting the old
+    // figures is dropped and a code-written note says why.
+    {
+      const lotEst = lotFacts?.ok && (lotFacts.estimateLow || lotFacts.estimateHigh)
+        ? { low: Number(lotFacts.estimateLow || lotFacts.estimateHigh), currency: String(lotFacts.currency || 'EUR') } : null;
+      const typed = lotEst ? null : typedEstimateOf(`${query || ''}`);
+      const est = lotEst || (typed ? { low: typed.low, currency: typed.currency } : null);
+      const estLow = est ? (convertApprox(est.low, est.currency, targetCurrency) ?? (est.currency === targetCurrency ? est.low : 0)) : 0;
+      const isCommode = pieceFeatures(`${query || ''} ${lotFacts?.ok ? lotFacts.title || '' : ''} ${titleText}`).type === 'commode';
+      const ef = estimateFloorHigh({ low: Number(pgA.estimated_market_range_low) || 0, high: Number(pgA.estimated_market_range_high) || 0, estimateLow: estLow, isCommode });
+      if (ef) {
+        pgA.estimated_market_range_low = ef.low; pgA.estimated_market_range_high = ef.high;
+        if (Number(pgA.fair_price_high) < ef.high) pgA.fair_price_high = Math.round(ef.high * 1.6);
+        if (Number(pgA.fair_price_low) > Number(pgA.fair_price_high)) pgA.fair_price_low = Math.round(ef.low * 1.3);
+        const pr = String(pgA.pricing_reasoning || '');
+        const kept = mentionsPrice(pr) ? pr.split(/(?<=[.!?])\s+/).filter(x => !mentionsPrice(x)).join(' ') : pr;
+        const note = String(language || '').toLowerCase().startsWith('fr')
+          ? `Le haut de la fourchette est relevé à au moins ${Math.round(ESTIMATE_HIGH_MIN_RATIO * 100)} % du bas de l'estimation de la maison de ventes : ce type de commode se vend rarement très en dessous de l'estimation.`
+          : `The top of the range is raised to at least ${Math.round(ESTIMATE_HIGH_MIN_RATIO * 100)}% of the auction house's low estimate: commodes of this kind rarely sell far below the house estimate.`;
+        pgA.pricing_reasoning = `${kept} ${note}`.trim();
+        pgA.estimate_floor = { estimate_low: Math.round(estLow), model_high: ef.from, high: ef.high, source: lotEst ? 'lot_page' : 'typed' };
       }
     }
     if (maker && (maker.status === 'stamped_confirmed' || maker.status === 'stamped_stated' || maker.status === 'stamp_in_photo'))

@@ -10,9 +10,10 @@ export interface RangeStore { get(k: string): string | null; set(k: string, v: s
 export const RANGE_TTL_MS = 30 * 24 * 3600 * 1000;
 const PREFIX = 'ah_range_v1:';
 
-/** Key version: v2 drops category and location (they made the same piece hash differently across devices). Old v1
- *  entries are simply never looked up again and expire (device 30 days, shared store 90 days). */
-export const PIECE_KEY_VERSION = 'v2';
+/** Key version: v2 drops category and location (they made the same piece hash differently across devices). v3 (Dec 2026):
+ *  the commode price tiers changed the prompt, so ranges stored under the old prompt are not served again. Old entries
+ *  are simply never looked up again and expire (device 30 days, shared store 90 days). */
+export const PIECE_KEY_VERSION = 'v3';
 /** Text as the piece is described: case, accents, punctuation and whitespace do not matter. */
 export const normPieceText = (s?: string) => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
   .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
