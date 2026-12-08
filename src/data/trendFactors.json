@@ -1,0 +1,170 @@
+{
+ "built": "2026-11-11",
+ "from": "soldComps.json (train half only, 3319 lots)",
+ "cfg": {
+  "windowDays": 90,
+  "tauDays": 60,
+  "shrinkK": 32,
+  "minN": 8,
+  "minComps": 4,
+  "compScore": 4,
+  "lookbackDays": 365,
+  "cap": [
+   0.75,
+   1.6
+  ],
+  "deadband": 0.02
+ },
+ "groups": {
+  "FR:mirror:c18:period": {
+   "f": 1.414,
+   "n": 8,
+   "raw": 5.66
+  },
+  "FR:mirror:c20:period": {
+   "f": 1.434,
+   "n": 10,
+   "raw": 4.545
+  },
+  "FR:mirror:none:period": {
+   "f": 1,
+   "n": 29,
+   "raw": 0.316
+  },
+  "FR:seat:c19:period": {
+   "f": 1,
+   "n": 10,
+   "raw": 0.935
+  },
+  "FR:seat:c20:period": {
+   "f": 1.265,
+   "n": 25,
+   "raw": 1.711
+  },
+  "FR:seat:none:period": {
+   "f": 1,
+   "n": 25,
+   "raw": 0.23
+  },
+  "FR:table:c18:period": {
+   "f": 1.188,
+   "n": 10,
+   "raw": 2.061
+  },
+  "FR:table:c19:period": {
+   "f": 1.313,
+   "n": 34,
+   "raw": 1.697
+  },
+  "FR:table:c20:period": {
+   "f": 1.056,
+   "n": 31,
+   "raw": 1.116
+  },
+  "FR:table:louis_xvi:style": {
+   "f": 0.908,
+   "n": 9,
+   "raw": 0.645
+  },
+  "FR:table:none:period": {
+   "f": 1,
+   "n": 72,
+   "raw": 0.461
+  },
+  "NORDIC:bookcase:c20:period": {
+   "f": 1.106,
+   "n": 45,
+   "raw": 1.188
+  },
+  "NORDIC:bookcase:none:period": {
+   "f": 1,
+   "n": 26,
+   "raw": 1.136
+  },
+  "NORDIC:buffet:c20:period": {
+   "f": 1,
+   "n": 45,
+   "raw": 1
+  },
+  "NORDIC:buffet:gustavian:style": {
+   "f": 1.033,
+   "n": 11,
+   "raw": 1.136
+  },
+  "NORDIC:buffet:none:period": {
+   "f": 1,
+   "n": 16,
+   "raw": 2.056
+  },
+  "NORDIC:cabinet:c19:period": {
+   "f": 0.803,
+   "n": 17,
+   "raw": 0.531
+  },
+  "NORDIC:cabinet:c20:period": {
+   "f": 1.391,
+   "n": 41,
+   "raw": 1.8
+  },
+  "NORDIC:cabinet:none:period": {
+   "f": 1,
+   "n": 27,
+   "raw": 1.935
+  },
+  "NORDIC:commode:c19:period": {
+   "f": 0.788,
+   "n": 13,
+   "raw": 0.439
+  },
+  "NORDIC:commode:c20:period": {
+   "f": 1.157,
+   "n": 88,
+   "raw": 1.22
+  },
+  "NORDIC:commode:gustavian:style": {
+   "f": 0.966,
+   "n": 21,
+   "raw": 0.917
+  },
+  "NORDIC:commode:none:period": {
+   "f": 1,
+   "n": 39,
+   "raw": 0.543
+  },
+  "NORDIC:encoignure:c19:period": {
+   "f": 1.173,
+   "n": 8,
+   "raw": 2.217
+  },
+  "NORDIC:mirror:c19:period": {
+   "f": 0.845,
+   "n": 19,
+   "raw": 0.636
+  },
+  "NORDIC:mirror:c20:period": {
+   "f": 0.808,
+   "n": 88,
+   "raw": 0.747
+  },
+  "NORDIC:mirror:gustavian:style": {
+   "f": 1,
+   "n": 17,
+   "raw": 0.951
+  },
+  "NORDIC:mirror:none:period": {
+   "f": 1,
+   "n": 50,
+   "raw": 0.5
+  },
+  "NORDIC:secretaire:c19:period": {
+   "f": 0.842,
+   "n": 8,
+   "raw": 0.424
+  },
+  "NORDIC:secretaire:c20:period": {
+   "f": 1.19,
+   "n": 12,
+   "raw": 1.892
+  }
+ }
+}

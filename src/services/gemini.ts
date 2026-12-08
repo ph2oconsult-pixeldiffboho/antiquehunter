@@ -17,6 +17,7 @@ import { calibrateRange, isThinTextInput } from "./thinEvidence";
 import { anchorOnSoldComps, soldCompsProse, tightenRange, type SoldCompsResponse } from "./soldComps";
 import { dealerWalkAwayFromDibs, dibsCompsProse, type DibsCompsResponse } from "./dibsComps";
 import { buildNegotiationPlan } from "./negotiation";
+import { applyTrend, trendFor } from "./trend";
 import { buildChecklist, checksEffect, checksPrompt, type CheckAnswers } from "./checklist";
 import { pieceKindOf } from "./appraisalMath";
 
@@ -805,6 +806,27 @@ export const postProcessAppraisal = (result: any, ctx: PostProcessContext) => {
           shownConfScore = Math.max(shownConfScore, sold.tightenVals.length >= 10 || hasPhotos ? 55 : 40);
           shownConfLabel = confidenceLabel(shownConfScore);
         }
+      }
+    }
+    // Recent-sales trend (trend.ts, table built from the sold pool by scripts/build-trends.ts): one-sided, so it only
+    // raises the high (walk-away) for a group running strong and only lowers the low for one running soft. Neutral
+    // (no change at all) unless the piece's group has enough recent sales. Code-computed; a code-written note says why.
+    {
+      const tr = trendFor(`${query || ''} ${lotFacts?.ok ? lotFacts.title || '' : ''}`.trim() || titleText);
+      const nt = applyTrend({ low: Number(pgA.estimated_market_range_low) || 0, high: Number(pgA.estimated_market_range_high) || 0, factor: tr.factor });
+      if (nt) {
+        const before = { low: Number(pgA.estimated_market_range_low) || 0, high: Number(pgA.estimated_market_range_high) || 0 };
+        pgA.estimated_market_range_low = nt.low; pgA.estimated_market_range_high = nt.high;
+        if (Number(pgA.fair_price_high) < nt.high) pgA.fair_price_high = Math.round(nt.high * 1.6);
+        const fr = String(language || '').toLowerCase().startsWith('fr');
+        const note = tr.factor > 1
+          ? (fr ? `Les ventes récentes de ce type de pièce dépassent les résultats comparables antérieurs : le haut de la fourchette est relevé (le bas ne bouge pas).`
+                : `Recent sales of this kind of piece have run above earlier comparable results, so the top of the range is raised (the low end is unchanged).`)
+          : (fr ? `Les ventes récentes de ce type de pièce sont en dessous des résultats comparables antérieurs : le bas de la fourchette est abaissé (le haut ne bouge pas).`
+                : `Recent sales of this kind of piece have run below earlier comparable results, so the low end of the range is lowered (the top is unchanged).`);
+        const pr = String(pgA.pricing_reasoning || '');
+        pgA.pricing_reasoning = `${mentionsPrice(pr) ? pr.split(/(?<=[.!?])\s+/).filter(x => !mentionsPrice(x)).join(' ') : pr} ${note}`.trim();
+        pgA.trend = { group: tr.group, factor: tr.factor, n: tr.n, before };
       }
     }
     if (maker && (maker.status === 'stamped_confirmed' || maker.status === 'stamped_stated' || maker.status === 'stamp_in_photo'))
