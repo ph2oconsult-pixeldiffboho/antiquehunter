@@ -14,6 +14,7 @@ import { appraisalErrorCode, mentionsPrice, sanitizeWalkAwayIf } from "../src/se
 import { postProcessAppraisal, stripModelPrices, stripPriceSentences } from "../src/services/gemini.ts";
 import { matchSoldComps, anchorOnSoldComps, pieceFeatures, MIN_ANCHOR_COMPS, dimensionsOf, sizeOf, scoreLot, tightenRange, TIGHTEN_CFG } from "../src/services/soldComps.ts";
 import { textHasStampMark } from "../src/services/makers.ts";
+import { trendGroupOf, trendFactor, trendFor, applyTrend, TREND_CFG, TREND_TABLE } from "../src/services/trend.ts";
 import { handleSoldCompsRequest, soldPool } from "../src/services/soldCompsHandler.ts";
 import { matchDibsComps, dealerWalkAwayFromDibs, dibsCompsProse, DIBS_DISCOUNT, DIBS_DISCOUNT_PCT, DIBS_MIN_COMPS, DIBS_MAX_UPLIFT, DIBS_MIN_RATIO } from "../src/services/dibsComps.ts";
 import { handleDibsCompsRequest, dibsPool } from "../src/services/dibsCompsHandler.ts";
@@ -2511,4 +2512,54 @@ check("1stDibs dealer walk-away: discounted median ceiling in shop mode only; au
   const en = JSON.parse(readFileSync("src/i18n/en.json", "utf8")), fr = JSON.parse(readFileSync("src/i18n/fr.json", "utf8"));
   assert.ok(/asking prices, not sales/i.test(en.analysis.replacement_value));
   assert.ok(/prix demandés, pas des ventes/i.test(fr.analysis.replacement_value));
+});
+
+check("recent-sales trend: neutral without enough recent sales, shrunk and capped, one-sided (never lifts a floor)", () => {
+  assert.equal(trendGroupOf("Commode galbée en noyer d'époque Louis XV"), "FR:commode:louis_xv:period:shaped");
+  assert.equal(trendGroupOf("Commode de style Louis XVI en acajou"), "FR:commode:louis_xvi:style");
+  assert.equal(trendGroupOf("Kommod, 1900-tal, ek"), "NORDIC:commode:c20:period");
+  assert.equal(trendGroupOf("Un vase en porcelaine"), null);
+  // factor: neutral below minN, shrunk by n/(n+k), capped, dead-banded
+  assert.equal(TREND_CFG.minN, 8); assert.deepEqual(TREND_CFG.cap, [0.75, 1.6]);
+  assert.equal(trendFactor(Math.log(3), 7), 1, "too few recent sales -> neutral");
+  assert.equal(trendFactor(Math.log(1.01), 100), 1, "dead band");
+  assert.ok(Math.abs(trendFactor(Math.log(1.5), 32) - Math.exp(Math.log(1.5) / 2)) < 0.002, "shrunk halfway at n = k");
+  assert.equal(trendFactor(Math.log(20), 1000), 1.6, "capped high");
+  assert.equal(trendFactor(Math.log(0.01), 1000), 0.75, "capped low");
+  // one-sided application
+  assert.deepEqual(applyTrend({ low: 300, high: 1000, factor: 1.3 }), { low: 300, high: 1300 }, "hot: only the high rises");
+  assert.deepEqual(applyTrend({ low: 300, high: 1000, factor: 0.8 }), { low: 240, high: 1000 }, "soft: only the low falls");
+  assert.equal(applyTrend({ low: 300, high: 1000, factor: 1 }), null);
+  for (const f of [0.75, 0.9, 1.1, 1.6]) { const r = applyTrend({ low: 200, high: 800, factor: f })!; assert.ok(r.low <= 200 && r.high >= 800, `widens only (${f})`); }
+  // table: train half only, vague groups never fire, every fired group has n >= minN and a capped factor
+  assert.match(TREND_TABLE.from, /train half only/);
+  for (const [g, v] of Object.entries(TREND_TABLE.groups)) {
+    if (g.includes(":none:")) assert.equal(v.f, 1, g);
+    if (v.f !== 1) { assert.ok(v.n >= TREND_CFG.minN, g); assert.ok(v.f >= 0.75 && v.f <= 1.6, g); }
+  }
+  const synthetic: any = { built: "x", from: "test", cfg: TREND_CFG, groups: { "FR:commode:louis_xv:period:shaped": { f: 1.3, n: 20, raw: 1.6 }, "FR:commode:none:period": { f: 1.3, n: 20, raw: 1.6 } } };
+  assert.equal(trendFor("Commode galbée en noyer d'époque Louis XV", synthetic).factor, 1.3);
+  assert.equal(trendFor("Commode en noyer", synthetic).factor, 1, "vague group (no period or century) stays neutral");
+  assert.equal(trendFor("Armoire en chêne d'époque Louis XV", synthetic).factor, 1, "unknown group stays neutral");
+  // wired into post-processing (uses the shipped table: pick a group that fired there, or skip the wiring check)
+  const hot = Object.entries(TREND_TABLE.groups).find(([g, v]) => g === "NORDIC:commode:c20:period" && v.f > 1);
+  const raw = () => ({ items: [{ item_summary: { title: "Oak chest of drawers, 20th century", likely_period: "20th century", likely_style: "", value_tier: "C", snap_judgement: "", confidence: "medium",
+    confidence_breakdown: { evidence_quality: 25, identification_certainty: 20, risk_factors: 20 }, confidence_reason: "", period_certainty: "probable_period", reproduction_risk: false, construction_evidence: "" },
+    buy_decision: { decision_summary: [] }, price_guidance: { estimated_market_range_low: 100, estimated_market_range_high: 400, fair_price_low: 130, fair_price_high: 640, pricing_reasoning: "Plain piece." },
+    negotiation_strategy: {}, scoring_inputs: { risk_penalty: 0 }, dealer_take: {} }] });
+  const ctx: any = { query: "Kommod, 1900-tal, ek, tre lådor", hasPhotos: false, askingPrice: 0, isAuction: true, premiumPct: 25, targetCurrency: "EUR", currencySymbol: "€", language: "en", sellerType: "Auction", fetchedEstimate: false, eurTo: (e: number) => e, category: "furniture" };
+  const r: any = postProcessAppraisal(raw(), ctx)[0];
+  if (hot) {
+    assert.ok(r.price_guidance.estimated_market_range_high > 400, `high raised (${r.price_guidance.estimated_market_range_high})`);
+    assert.ok(r.price_guidance.estimated_market_range_low <= 100, "floor not raised");
+    assert.equal(r.walk_away_threshold.hammer, r.price_guidance.estimated_market_range_high, "walk-away follows the raised high");
+    assert.equal(r.price_guidance.trend.group, "NORDIC:commode:c20:period");
+    assert.ok(/Recent sales of this kind/.test(r.price_guidance.pricing_reasoning));
+  }
+  const neutral: any = postProcessAppraisal(raw(), { ...ctx, query: "Commode en noyer, trois tiroirs" })[0];
+  assert.equal(neutral.price_guidance.estimated_market_range_high, 400);
+  assert.equal(neutral.price_guidance.trend, undefined, "neutral -> untouched");
+  // the build script reads only the train half
+  const b = readFileSync("scripts/build-trends.ts", "utf8");
+  assert.match(b, /half\(l\.id\) === 1/);
 });
